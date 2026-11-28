@@ -12,8 +12,10 @@ from ib2_msgs.msg import CtlCommandAction, CtlCommandGoal, CtlCommandResult, Ctl
 
 # Optional IF examples. Uncomment only what your program uses.
 # from std_msgs.msg import Time
-# from platform_msgs.msg import UserNodeStatus
-# from sensor_msgs.msg import Image
+from platform_msgs.msg import UserNodeStatus
+from sensor_msgs.msg import Image
+import cv2
+import numpy as np
 # from ib2_msgs.msg import Navigation
 
 
@@ -38,6 +40,8 @@ class UserTemplate:
         # /sensor_fusion/navigation provides the current Int-Ball2 pose, velocity and acceleration.
         # self.__subscriber_nav = rospy.Subscriber('/sensor_fusion/navigation', Navigation, self.__callback_nav)
         # /camera_main/image_raw provides the main camera image.
+        self.__latest_image = None
+        self.__subscriber_camera = rospy.Subscriber('/camera_main/image_raw', Image, self.__callback_camera_image)
         # self.__subscriber_camera = rospy.Subscriber('/camera_main/image_raw', Image, self.__callback_camera_image)
 
         # Service server
@@ -91,7 +95,7 @@ class UserTemplate:
         res = self.__checkpoints()
         rospy.loginfo('get_checkpoints result: success=%s message=%s', res.success, res.message)
         if not res.success:
-            return default_target
+            return [default_target]
 
         try:
             payload = json.loads(res.message)
@@ -99,33 +103,39 @@ class UserTemplate:
             checkpoints = [cp for cp in checkpoints if isinstance(cp, dict) and self.__get_checkpoint_id(cp) is not None]
             if not checkpoints:
                 rospy.logwarn('No checkpoints found in payload')
-                return default_target
+                return [default_target]
 
-            checkpoint = min(checkpoints, key=self.__get_checkpoint_id)
-            position = checkpoint.get('position', default_target['position'])
+            checkpoints_ordenados = sorted(checkpoints, key=self.__get_checkpoint_id)
+            lista_targets = []
 
-            if not (isinstance(position, list) and len(position) >= 3):
-                rospy.logwarn('Invalid checkpoint position format')
-                return default_target
+            for checkpoint in checkpoints_ordenados:
+                position = checkpoint.get('position', default_target['position'])
 
-            quaternion = default_target['quaternion']
-            attitude = checkpoint.get('attitude')
-            if isinstance(attitude, dict):
-                attitude_quaternion = attitude.get('quaternion')
-                if isinstance(attitude_quaternion, list) and len(attitude_quaternion) >= 4:
-                    quaternion = attitude_quaternion
+                if not (isinstance(position, list) and len(position) >= 3):
+                    rospy.logwarn('Invalid checkpoint position format')
+                    continue
 
-            return {
-                'checkpoint_id': self.__get_checkpoint_id(checkpoint),
-                'position': [float(position[0]), float(position[1]), float(position[2])],
-                'quaternion': [float(quaternion[0]), float(quaternion[1]), float(quaternion[2]), float(quaternion[3])],
-            }
+                quaternion = default_target['quaternion']
+                attitude = checkpoint.get('attitude')
+                if isinstance(attitude, dict):
+                    attitude_quaternion = attitude.get('quaternion')
+                    if isinstance(attitude_quaternion, list) and len(attitude_quaternion) >= 4:
+                        quaternion = attitude_quaternion
+
+                lista_targets.append({
+                    'checkpoint_id': self.__get_checkpoint_id(checkpoint),
+                    'position': [float(position[0]), float(position[1]), float(position[2])],
+                    'quaternion': [float(quaternion[0]), float(quaternion[1]), float(quaternion[2]), float(quaternion[3])],
+                })
+
+            return lista_targets if lista_targets else [default_target]
         except Exception as e:
             rospy.logwarn('Failed to parse checkpoints payload: %s', e)
 
-        return default_target
+        return [default_target]
 
     def __move_to_checkpoint(self, checkpoint_target):
+
         position = checkpoint_target['position']
         quaternion = checkpoint_target['quaternion']
         rospy.loginfo(
@@ -168,11 +178,18 @@ class UserTemplate:
 
             # USER EDIT AREA: define route planning and game-specific flow here.
             # ***********************************************
-            checkpoint_target = self.__resolve_first_checkpoint_target()
-            if not self.__move_to_checkpoint(checkpoint_target):
-                return
-            if not self.__notify_checkpoint_passed(checkpoint_target['checkpoint_id']):
-                return
+            checkpoints = self.__resolve_first_checkpoint_target()
+            for checkpoint_target in checkpoints:
+                self.__move_to_checkpoint(checkpoint_target)
+                rospy.sleep(1.5)  # Espera 1.5s a que el robot se estabilice y llegue la imagen
+
+                # Intentar leer el código QR con la cámara principal
+                texto_detectado = self.__detect_qr_from_camera()
+                rospy.loginfo('Codigo detectado en checkpoint %s: %s', checkpoint_target['checkpoint_id'], texto_detectado)
+
+                checkpoint_id = self.__get_checkpoint_id(checkpoint_target)
+                if checkpoint_id is not None:
+                    self.__notify_checkpoint_passed(checkpoint_id)
             # ***********************************************
 
             if not rospy.is_shutdown():
@@ -200,6 +217,34 @@ class UserTemplate:
     # def __callback_camera_image(self, data):
     #     rospy.loginfo('camera image: width=%d height=%d encoding=%s',
     #                   data.width, data.height, data.encoding)
+
+    def __callback_camera_image(self, data):
+        self.__latest_image = data
+
+    def __detect_qr_from_camera(self):
+        if self.__latest_image is None:
+            rospy.logwarn('No se ha recibido imagen de /camera_main/image_raw')
+            return None
+        try:
+            img_np = np.frombuffer(self.__latest_image.data, dtype=np.uint8).reshape(
+                self.__latest_image.height, self.__latest_image.width, -1
+            )
+            gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY) if self.__latest_image.encoding == 'rgb8' else cv2.cvtColor(img_np, cv2.COLOR_BGR2GRAY)
+
+            aruco_dict = cv2.aruco.Dictionary_get(cv2.aruco.DICT_4X4_50)
+            parameters = cv2.aruco.DetectorParameters_create()
+            corners, ids, _ = cv2.aruco.detectMarkers(gray, aruco_dict, parameters=parameters)
+
+            if ids is not None:
+                # Filtrar únicamente los IDs válidos del 1 al 12
+                valid_ids = [int(i) for i in ids.flatten() if 1 <= int(i) <= 12]
+                if valid_ids:
+                    rospy.loginfo('Marcadores validos (1-12) detectados: %s', valid_ids)
+                    return valid_ids
+            return None
+        except Exception as e:
+            rospy.logerr('Error al procesar imagen de la camara: %s', e)
+            return None
 
     def __stop_processing(self, request):
         try:
