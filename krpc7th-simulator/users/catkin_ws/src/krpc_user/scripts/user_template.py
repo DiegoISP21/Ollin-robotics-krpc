@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 # -*- coding:utf-8 -*-
+#Se importan bibliotecas
 import json
 import rospy
 import actionlib
@@ -16,22 +17,27 @@ from ib2_msgs.msg import CtlCommandAction, CtlCommandGoal, CtlCommandResult, Ctl
 # from sensor_msgs.msg import Image
 # from ib2_msgs.msg import Navigation
 
-
+#Logica del robot, clase principal
 class UserTemplate:
-
+    #Se ejecuta una vez al arrancar
     def __init__(self):
+        #Registra el programa en ROS
         rospy.init_node('krpc_user')
 
-        # Action client
+        # Action client, envia ordenes
         self.__command = actionlib.SimpleActionClient('/ctl/command', CtlCommandAction)
+        # Checkpoint client, envia informes de estado
         self.__checkpoint_client = actionlib.SimpleActionClient('/event/checkpoint_passed', CheckpointPassedAction)
 
-        # Service client
+        # Service client, inicio, termino e informacion de checkpoints
+        # Inicializa objetos que mandan a llamar servicios especificos dentro de ROS
+        # utiliza ServiceProxy como intermediario para inicializar una tipo funcion, que despues se mandara a llamar
         self.__mission_start = rospy.ServiceProxy('/event/mission_start', MissionStart)
         self.__mission_finished = rospy.ServiceProxy('/event/mission_finished', MissionFinished)
         self.__checkpoints = rospy.ServiceProxy('/mission/get_checkpoints', CheckPoints)
 
-        # Subscriber
+        # Subscriber, manda un mensaje de tipo user logic y arranca la funcion callback_start, avisa que inicio
+        # Marca el mismo inicio  para todos de esta forma
         self.__subscriber_start = rospy.Subscriber('/ib2_user/start', UserLogic, self.__callback_start)  # DO NOT REMOVE THIS LINE
 
         # Optional subscriber examples.
@@ -43,27 +49,46 @@ class UserTemplate:
         # Service server
         self.__stop_processing_server = rospy.Service('/ib2_user/stop', StopProcessingUserNode, self.__stop_processing) # DO NOT REMOVE THIS LINE
 
+        # Variables del programa, usadas para verificar mas adelante
         self.__started = False
         self.__action_active = False
+
+        # Marca una confirmacion para saber si el codigo ya esta cargado para mandar la señal de START
+        # espera esta confirmacion para mandar la señal, por lo que no se debe eliminar la linea
         rospy.set_param('/ib2_user/ready', True) # DO NOT REMOVE THIS LINE
 
+    # Manda a llamar el objeto inicializado para comprobar que este correcto START
     def __notify_mission_start(self):
+        # Se inicializa el objeto mas arriba para comenzar
         rospy.wait_for_service('/event/mission_start')
+
+        # Variable con un objeto ya inicializado anteriormente
+        # Se manda a llamar el objeto y res guarda la respuesta del servidor
         res = self.__mission_start()
+        # Manda el mensaje en las variables res.success y res.message
         rospy.loginfo('mission_start result: success=%s message=%s', res.success, res.message)
         return res.success
 
+    # Manda a llamar el objeto inicializado para comprobar que este correcto FINISHED
     def __notify_mission_finished(self):
+        # Se inicializa el objeto mas arriba para terminar la mision
         rospy.wait_for_service('/event/mission_finished')
+        # Se manda a llamar el objeto y res guarda la respuesta del servidor
         res = self.__mission_finished()
+        # Manda el mensaje en las variables res.success y res.message
         rospy.loginfo('mission_finished result: success=%s message=%s', res.success, res.message)
         return res.success
 
+    # Envia un mensaje de el id del checkpoint por el que paso
     def __notify_checkpoint_passed(self, checkpoint_id):
         rospy.loginfo('notify checkpoint_id=%d passed', checkpoint_id)
         self.__checkpoint_client.wait_for_server()
+
+        # Crea un objeto goal, utilizando la biblioteca importada de kibo
         goal = CheckpointPassedGoal()
+        # Guarda el valor de la variable checkpoint del campo checkpoint_id
         goal.checkpoint_id = checkpoint_id
+        # Manda el mensaje del id checkpoint a la competencia
         self.__checkpoint_client.send_goal(goal)
         while not rospy.is_shutdown():
             if self.__checkpoint_client.wait_for_result(rospy.Duration(0.2)):
@@ -81,15 +106,21 @@ class UserTemplate:
                 return int(checkpoint[key])
         return None
 
+    # Establece las coordenadas por defecto de el checkpoint inicial, si es que no detecta ningun checkpoint
+    # el JSON esta mal formateado
     def __resolve_first_checkpoint_target(self):
         default_target = {
             'checkpoint_id': 1,
             'position': [0.0, 0.0, 0.0],
-            'quaternion': [0.0, 0.0, 0.0, 1.0],
+            'quaternion': [0.0, 0.0, 0.0, 1.0], # Se define asi a una orientacion neutra inicial, sin rotacion
         }
+        # Espera la inicializacion al conseguir los checkpoints
         rospy.wait_for_service('/mission/get_checkpoints')
+        # Guarda el metodo inicializado en res
         res = self.__checkpoints()
+        # Manda mensaje
         rospy.loginfo('get_checkpoints result: success=%s message=%s', res.success, res.message)
+        # Si no hay checkpoints enviar coodenadas de inicio
         if not res.success:
             return default_target
 
@@ -180,6 +211,8 @@ class UserTemplate:
         except Exception as exc:
             rospy.logerr('user flow failed: %s', exc)
 
+    # Con la variable anteriormente inicializada, self.__started llama la funcion, recibe la señal START
+    # devuelve el valor ed true si ya fue recibida, evitando que se ejecute dos veces
     def __callback_start(self, msg):
         if self.__started:
             rospy.logwarn('start callback is already processed')
