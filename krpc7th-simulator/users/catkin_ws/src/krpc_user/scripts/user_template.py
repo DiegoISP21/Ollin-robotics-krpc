@@ -126,6 +126,10 @@ class UserTemplate:
 
         try:
             payload = json.loads(res.message)
+            # Se agrega temporalmente
+            rospy.loginfo("PAYLOAD = %s", payload)
+            ###-------------##
+
             checkpoints = payload.get('checkpoints', payload.get('Checkpoints', []))
             checkpoints = [cp for cp in checkpoints if isinstance(cp, dict) and self.__get_checkpoint_id(cp) is not None]
             if not checkpoints:
@@ -155,6 +159,63 @@ class UserTemplate:
             rospy.logwarn('Failed to parse checkpoints payload: %s', e)
 
         return default_target
+
+    def __get_all_checkpoints(self):
+
+        rospy.wait_for_service('/mission/get_checkpoints')
+        res = self.__checkpoints()
+
+        if not res.success:
+            return []
+
+        try:
+
+            payload = json.loads(res.message)
+
+            checkpoints = payload.get(
+                'checkpoints',
+                payload.get('Checkpoints', [])
+            )
+
+            checkpoints = [
+                cp for cp in checkpoints
+                if isinstance(cp, dict)
+                and self.__get_checkpoint_id(cp) is not None
+            ]
+
+            result = []
+            for checkpoint in checkpoints:
+                position = checkpoint.get('position')
+
+                if not position:
+                    continue
+
+                quaternion = [0.0, 0.0, 0.0, 1.0]
+
+                attitude = checkpoint.get('attitude')
+
+                if isinstance(attitude, dict):
+
+                    q = attitude.get('quaternion')
+
+                    if isinstance(q, list) and len(q) >= 4:
+                        quaternion = q
+
+                result.append({
+                    'checkpoint_id': self.__get_checkpoint_id(checkpoint),
+                    'position': [
+                        float(position[0]),
+                        float(position[1]),
+                        float(position[2])
+                    ],
+                    'quaternion': quaternion
+                })
+            return result
+
+        except Exception as e:
+
+            rospy.logwarn(str(e))
+            return []
 
     def __move_to_checkpoint(self, checkpoint_target):
         position = checkpoint_target['position']
@@ -199,13 +260,38 @@ class UserTemplate:
 
             # USER EDIT AREA: define route planning and game-specific flow here.
             # ***********************************************
+            """
             checkpoint_target = self.__resolve_first_checkpoint_target()
             if not self.__move_to_checkpoint(checkpoint_target):
                 return
             if not self.__notify_checkpoint_passed(checkpoint_target['checkpoint_id']):
                 return
             # ***********************************************
+            """
+            ## Ahora debe verificar cuales estan activos y cuales no, porque recorre todos, y necesita velocidad
+            checkpoints = self.__get_all_checkpoints()
 
+            rospy.loginfo(
+                "Se encontraron %d checkpoints",
+                len(checkpoints)
+            )
+
+            for checkpoint_target in checkpoints:
+
+                rospy.loginfo(
+                    "Moviendo a checkpoint %d",
+                    checkpoint_target['checkpoint_id']
+                )
+
+                if not self.__move_to_checkpoint(checkpoint_target):
+                    return
+
+                rospy.sleep(1)
+
+                if not self.__notify_checkpoint_passed(
+                    checkpoint_target['checkpoint_id']
+                ):
+                    return
             if not rospy.is_shutdown():
                 self.__notify_mission_finished()
         except Exception as exc:
