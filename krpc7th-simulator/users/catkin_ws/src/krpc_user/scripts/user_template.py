@@ -160,7 +160,7 @@ class UserTemplate:
 
         return default_target
 
-    def __get_all_checkpoints(self):
+    def __obtiene_todoslos_checkpoints(self):
 
         rospy.wait_for_service('/mission/get_checkpoints')
         res = self.__checkpoints()
@@ -269,7 +269,7 @@ class UserTemplate:
             # ***********************************************
             """
             ## Ahora debe verificar cuales estan activos y cuales no, porque recorre todos, y necesita velocidad
-            checkpoints = self.__get_all_checkpoints()
+            checkpoints = self.__obtiene_todoslos_checkpoints()
 
             rospy.loginfo(
                 "Se encontraron %d checkpoints",
