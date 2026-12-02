@@ -161,47 +161,55 @@ class UserTemplate:
         return default_target
 
     def __obtiene_todoslos_checkpoints(self):
-
+        # Espera la inicializacion al conseguir los checkpoints
         rospy.wait_for_service('/mission/get_checkpoints')
+        # Se guardan los chekpoints en res
         res = self.__checkpoints()
 
+        # Regresa la lista por seguridad, en caso de que no mande una confirmacion, vacia
         if not res.success:
             return []
 
+        # Tiene un except debajo en caso de que no se pueda ejecutar
         try:
-
+            # Guarda lo que se guardo en el archivo JSON a un diccionario
             payload = json.loads(res.message)
 
+            # Obtiene la lista de chekpoints, ya sea con c o C
             checkpoints = payload.get(
                 'checkpoints',
-                payload.get('Checkpoints', [])
+                payload.get('Checkpoints', []) # Verifica en caso de error con una lista vacia
             )
-
+            # Agregar verificacion a los checkpoints sobre cuales estan activos y cuales no :(
             checkpoints = [
                 cp for cp in checkpoints
-                if isinstance(cp, dict)
+                if isinstance(cp, dict) #Diccionario
                 and self.__get_checkpoint_id(cp) is not None
+                # Obtiene los checkpoints por orden de su id
             ]
-
+            # Guarda los checkpoints verificados
             result = []
+            # Recorre la lista checkpints, con su posicion
             for checkpoint in checkpoints:
                 position = checkpoint.get('position')
 
+                # Verifica que tenga posiciones validas
                 if not position:
                     continue
-
+                # Orientacion con el cuaternion, arriba tambien se establecio una orientacion inicial
                 quaternion = [0.0, 0.0, 0.0, 1.0]
-
+                # investigar bien esta parte
                 attitude = checkpoint.get('attitude')
-
+                # Comprueba que el diccionario que se creo anteriormente sea valido, no vacio, valido
                 if isinstance(attitude, dict):
-
+                    # Obtiene el cuaternion de la posicion inicial y lo guarda en q, orientacion
                     q = attitude.get('quaternion')
-
+                    # Verifica la lista que se paso en q y su longitud de q, 4
                     if isinstance(q, list) and len(q) >= 4:
                         quaternion = q
-
+                # Concatena en la lista en donde se guardaron los checkpoints
                 result.append({
+                    # Concatena ID, posicion y el cuaternion
                     'checkpoint_id': self.__get_checkpoint_id(checkpoint),
                     'position': [
                         float(position[0]),
@@ -210,11 +218,13 @@ class UserTemplate:
                     ],
                     'quaternion': quaternion
                 })
+            # Devuelve result, la lista del cuaternion con los elementos mencionados
             return result
-
+        # verificacion en caso de que haya error
         except Exception as e:
-
+            # Error en la consola de e
             rospy.logwarn(str(e))
+            # Regresa la lista vacia
             return []
 
     def __move_to_checkpoint(self, checkpoint_target):
