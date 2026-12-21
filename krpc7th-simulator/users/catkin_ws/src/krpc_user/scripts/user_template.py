@@ -107,38 +107,6 @@ class UserTemplate:
                 return int(checkpoint[key])
         return None
 
-    def __obtener_posicion_actual(self):
-
-        try:
-            # Espera un mensaje con la posicion actual
-            data = rospy.wait_for_message(
-                '/sensor_fusion/navigation',
-                Navigation,
-                timeout=5.0
-            )
-
-            position = data.pose.pose.position
-
-            return [
-                position.x,
-                position.y,
-                position.z
-            ]
-
-        except rospy.ROSException:
-            rospy.logwarn("No se pudo obtener la posicion actual")
-            return None
-    
-    def __calcular_distancia(self, posicion_actual, posicion_destino):
-
-        distancia = math.sqrt(
-            (posicion_destino[0] - posicion_actual[0])**2 +
-            (posicion_destino[1] - posicion_actual[1])**2 +
-            (posicion_destino[2] - posicion_actual[2])**2
-        )
-
-        return distancia
-
     def __obtiene_todoslos_checkpoints(self):
 
         # Espera hasta que el servicio este disponible
@@ -219,153 +187,269 @@ class UserTemplate:
             rospy.logwarn("Error leyendo JSON: %s", e)
             return None
 
-    def __checkpoint_mas_cercano(self, checkpoints, posicion_actual):
+    def __organizar_ruta_manual(self, checkpoints, goalpoint_id):
 
-        if not checkpoints or posicion_actual is None:
+        # Ruta establecida en nuestro cuaderno
+        ruta_manual = [
+            6, 9, 8, 10, 11, 5,
+            4, 3, 2, 1, 7, 12
+        ]
+
+        # Crear diccionario con los checkpoints recibidos
+        checkpoints_por_id = {
+            cp['checkpoint_id']: cp
+            for cp in checkpoints
+        }
+
+        # Identificar checkpoints disponibles
+        ids_disponibles = set(checkpoints_por_id.keys())
+
+        rospy.loginfo(
+            "Checkpoints disponibles: %s",
+            sorted(ids_disponibles)
+        )
+
+        # Verificar que exista el Goal
+        if goalpoint_id not in checkpoints_por_id:
+            rospy.logerr(
+                "Goal %d no encontrado en el JSON",
+                goalpoint_id
+            )
             return None
 
-        # Busca el checkpoint con la menor distancia
-        checkpoint_cercano = min(
-            checkpoints,
-            key=lambda cp: self.__calcular_distancia(
-                posicion_actual,
-                cp['position']
+        # Separar el Goal de los checkpoints intermedios
+        ids_intermedios = ids_disponibles - {goalpoint_id}
+
+        # Comprobar si hay checkpoints no contemplados
+        faltantes = ids_intermedios - set(ruta_manual)
+
+        if faltantes:
+            rospy.logerr(
+                "Checkpoints fuera de la ruta manual: %s",
+                sorted(faltantes)
             )
+            return None
+
+        # Construir la ruta con los checkpoints disponibles
+        ruta_final = []
+
+        for checkpoint_id in ruta_manual:
+
+            # No visitar el Goal antes de tiempo
+            if checkpoint_id == goalpoint_id:
+                continue
+
+            # Agregar solo los checkpoints existentes
+            if checkpoint_id in ids_intermedios:
+
+                ruta_final.append(
+                    checkpoints_por_id[checkpoint_id]
+                )
+
+        # Agregar el Goal como ultimo destino
+        ruta_final.append(
+            checkpoints_por_id[goalpoint_id]
         )
 
-        return checkpoint_cercano
+        # Mostrar la ruta definitiva
+        rospy.loginfo(
+            "Ruta manual adaptada: %s",
+            [cp['checkpoint_id'] for cp in ruta_final]
+        )
 
+        return ruta_final
+    
     def __move_to_checkpoint(self, checkpoint_target):
+
         position = checkpoint_target['position']
         quaternion = checkpoint_target['quaternion']
+        checkpoint_id = checkpoint_target['checkpoint_id']
+
         rospy.loginfo(
-            'moving to checkpoint_id=%d: x=%.3f y=%.3f z=%.3f qx=%.4f qy=%.4f qz=%.4f qw=%.4f',
-            checkpoint_target['checkpoint_id'],
-            position[0], position[1], position[2],
-            quaternion[0], quaternion[1], quaternion[2], quaternion[3]
+            "Intentando mover al CP%d",
+            checkpoint_id
         )
 
+        rospy.loginfo(
+            "Posicion objetivo: x=%.3f y=%.3f z=%.3f",
+            position[0],
+            position[1],
+            position[2]
+        )
+
+        rospy.loginfo(
+            "Orientacion: qx=%.4f qy=%.4f qz=%.4f qw=%.4f",
+            quaternion[0],
+            quaternion[1],
+            quaternion[2],
+            quaternion[3]
+        )
+
+        # Comprobar disponibilidad del controlador
+        if not self.__command.wait_for_server(rospy.Duration(10.0)):
+            rospy.logerr("Servidor /ctl/command no disponible")
+            return False
+
+        # Crear posicion y orientacion objetivo
         target = PoseStamped()
+
+        target.header.stamp = rospy.Time.now()
+
         target.pose.position.x = position[0]
         target.pose.position.y = position[1]
         target.pose.position.z = position[2]
+
         target.pose.orientation.x = quaternion[0]
         target.pose.orientation.y = quaternion[1]
         target.pose.orientation.z = quaternion[2]
         target.pose.orientation.w = quaternion[3]
 
-        command_type = CtlStatusType(type=CtlStatusType.MOVE_TO_ABSOLUTE_TARGET)
-        goal = CtlCommandGoal(target=target, type=command_type)
+        # Crear comando de movimiento absoluto
+        command_type = CtlStatusType(
+            type=CtlStatusType.MOVE_TO_ABSOLUTE_TARGET
+        )
+
+        goal = CtlCommandGoal(
+            target=target,
+            type=command_type
+        )
+
         self.__action_active = True
+
         try:
+
+            rospy.loginfo("Enviando comando al controlador")
+
             self.__command.send_goal(goal)
+
             while not rospy.is_shutdown():
+
                 if self.__command.wait_for_result(rospy.Duration(0.2)):
+
                     result = self.__command.get_result()
-                    rospy.loginfo('move command result: %s', result)
-                    return result.type == CtlCommandResult.TERMINATE_SUCCESS
-            if rospy.is_shutdown():
-                self.__command.cancel_goal()
-                rospy.logwarn('move command cancelled by node shutdown')
+
+                    state = self.__command.get_state()
+
+                    rospy.logwarn(
+                        "CP%d - Estado de accion: %s",
+                        checkpoint_id,
+                        state
+                    )
+
+                    rospy.logwarn(
+                        "CP%d - Resultado del controlador: %s",
+                        checkpoint_id,
+                        result
+                    )
+
+                    if result is None:
+                        rospy.logerr("El controlador no devolvio resultado")
+                        return False
+
+                    if result.type == CtlCommandResult.TERMINATE_SUCCESS:
+
+                        rospy.loginfo(
+                            "Movimiento al CP%d completado",
+                            checkpoint_id
+                        )
+
+                        return True
+
+                    rospy.logerr(
+                        "Movimiento al CP%d rechazado o fallido",
+                        checkpoint_id
+                    )
+
+                    return False
+
+            self.__command.cancel_goal()
             return False
+
         finally:
             self.__action_active = False
-
+    
     def __run_user_flow(self, msg):
 
         try:
-            # Inicia la mision
+            # 1. Notificar el inicio de la mision
             if not self.__notify_mission_start():
                 return
 
-            # Obtiene todos los datos del JSON
+            # 2. Obtener los datos del JSON
             datos = self.__obtiene_todoslos_checkpoints()
 
-            if datos is None:
+            if not isinstance(datos, dict):
+                rospy.logerr("No se obtuvieron los checkpoints")
                 return
 
             checkpoints = datos['checkpoints']
             goalpoint_id = datos['goalpoint_id']
 
-            # Busca el checkpoint correspondiente al Goal
-            goal = next(
-                (
-                    cp for cp in checkpoints
-                    if cp['checkpoint_id'] == goalpoint_id
-                ),
-                None
+            # 3. Organizar los checkpoints segun nuestra hoja
+            ruta_final = self.__organizar_ruta_manual(
+                checkpoints,
+                goalpoint_id
             )
 
-            if goal is None:
-                rospy.logerr("No se encontro el Goal en el JSON")
+            if ruta_final is None:
+                rospy.logerr("No se pudo construir la ruta")
                 return
 
-            # Excluye el Goal de los checkpoints intermedios
-            pendientes = [
-                cp for cp in checkpoints
-                if cp['checkpoint_id'] != goalpoint_id
-            ]
+            # 4. Mostrar el orden de recorrido
+            rospy.loginfo(
+                "Ruta que seguira Int-Ball2: %s",
+                [cp['checkpoint_id'] for cp in ruta_final]
+            )
 
-            # Recorre los checkpoints pendientes
-            while pendientes and not rospy.is_shutdown():
+            # 5. Recorrer todos los checkpoints
+            for checkpoint_target in ruta_final:
 
-                # Obtiene la posicion actual del robot
-                posicion_actual = self.__obtener_posicion_actual()
-
-                if posicion_actual is None:
-                    return
-
-                # Selecciona el checkpoint mas cercano
-                checkpoint_target = self.__checkpoint_mas_cercano(
-                    pendientes,
-                    posicion_actual
-                )
-
-                if checkpoint_target is None:
+                if rospy.is_shutdown():
                     return
 
                 checkpoint_id = checkpoint_target['checkpoint_id']
 
-                distancia = self.__calcular_distancia(
-                    posicion_actual,
-                    checkpoint_target['position']
+                rospy.loginfo(
+                    "Dirigiendose al CP%d",
+                    checkpoint_id
                 )
+
+                # Moverse a las coordenadas del JSON
+                if not self.__move_to_checkpoint(checkpoint_target):
+
+                    rospy.logerr(
+                        "Error al alcanzar CP%d",
+                        checkpoint_id
+                    )
+                    return
+
+                # Notificar checkpoint alcanzado
+                if not self.__notify_checkpoint_passed(checkpoint_id):
+
+                    rospy.logerr(
+                        "Checkpoint %d no aceptado",
+                        checkpoint_id
+                    )
+                    return
 
                 rospy.loginfo(
-                    "Siguiente CP: %d | Distancia: %.3f metros",
-                    checkpoint_id,
-                    distancia
+                    "Checkpoint %d completado",
+                    checkpoint_id
                 )
 
-                # Mueve el robot
-                if not self.__move_to_checkpoint(checkpoint_target):
-                    return
+            # 6. Finalizar la mision
+            if not rospy.is_shutdown():
 
-                # Confirma el checkpoint
-                if not self.__notify_checkpoint_passed(checkpoint_id):
-                    return
+                rospy.loginfo("Ruta manual completada")
 
-                # Elimina el CP de los pendientes
-                pendientes.remove(checkpoint_target)
-
-            if rospy.is_shutdown():
-                return
-
-            # Todos los checkpoints intermedios fueron completados
-            rospy.loginfo("Dirigiendose al Goal %d", goalpoint_id)
-
-            if not self.__move_to_checkpoint(goal):
-                return
-
-            # Confirma el Goal
-            if not self.__notify_checkpoint_passed(goalpoint_id):
-                return
-
-            # Finaliza la mision
-            self.__notify_mission_finished()
+                self.__notify_mission_finished()
 
         except Exception as exc:
-            rospy.logerr('user flow failed: %s', exc)
+
+            rospy.logerr(
+                "Error durante la mision: %s",
+                exc
+            )
         
     # Con la variable anteriormente inicializada, self.__started llama la funcion, recibe la señal START
     # devuelve el valor ed true si ya fue recibida, evitando que se ejecute dos veces
