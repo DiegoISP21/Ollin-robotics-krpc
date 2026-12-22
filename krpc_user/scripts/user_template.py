@@ -105,7 +105,8 @@ class UserTemplate:
                 rospy.logwarn('No checkpoints found in payload')
                 return [default_target]
 
-            checkpoints_ordenados = sorted(checkpoints, key=self.__get_checkpoint_id)
+            orden_equipo = [6, 9, 8, 10, 11, 5, 4, 3, 2, 1, 7, 12]
+            checkpoints_ordenados = sorted(checkpoints,key=lambda cp: orden_equipo.index(self.__get_checkpoint_id(cp)) if self.__get_checkpoint_id(cp) in orden_equipo else 999)
             lista_targets = []
 
             for checkpoint in checkpoints_ordenados:
@@ -181,9 +182,9 @@ class UserTemplate:
             checkpoints = self.__resolve_first_checkpoint_target()
             for checkpoint_target in checkpoints:
                 self.__move_to_checkpoint(checkpoint_target)
-                rospy.sleep(1.5)  # Espera 1.5s a que el robot se estabilice y llegue la imagen
+                rospy.sleep(0)  
 
-                # Intentar leer el código QR con la cámara principal
+                
                 texto_detectado = self.__detect_qr_from_camera()
                 rospy.loginfo('Codigo detectado en checkpoint %s: %s', checkpoint_target['checkpoint_id'], texto_detectado)
 
